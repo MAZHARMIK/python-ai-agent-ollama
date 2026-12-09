@@ -36,7 +36,6 @@ Each snippet isolates **one idea** so you can run it, break it and understand it
 | ✂️ [`chunk_search.py`](./chunk_search.py) | **Chunking and a saved vector store** | Split each document into chunks (one section = one chunk, with `source` and `chunk_id`), embed them once, save everything to `vector_store.json`, and load it on the next start |
 | 🗄️ [`chroma_simple.py`](./chroma_simple.py) | **Vector database with ChromaDB** | Replace the hand-made `vector_store.json` and the manual cosine code with a real vector database. Store chunks (`ids`, `documents`, `embeddings`) in a persistent **Chroma collection** with cosine distance, use `upsert` so re-runs never create duplicates, and fetch the closest chunk for a question with `query(n_results=...)` |
 | 🔌 [`mcp_client_test.py`](./mcp_client_test.py) | **MCP test client** | Connect to one MCP server from `mcp_servers/`, list its tools, and call each one. The client **starts the server for you** as a helper program (a subprocess) and talks to it over stdio, so you never run the server by hand. You also meet `async`/`await`, `list_tools()`, `call_tool()` and a small helper that pulls the text out of a tool result |
-| 📋 [`logging_test.py`](./logging_test.py) | **Python logging basics** | Write an `info` note and a `warning` note through a logger. By default only the warning appears, because Python hides `info` notes until logging is configured. MCP servers that talk over stdio use a logger like this instead of `print` |
 
 <br/>
 
@@ -94,7 +93,6 @@ python3 code_snippets/doc_search.py
 python3 code_snippets/chunk_search.py
 python3 code_snippets/chroma_simple.py
 python3 code_snippets/mcp_client_test.py
-python3 code_snippets/logging_test.py
 ```
 
 > 📌 **Always run from the project root.** The folder and file names in `.env` (like `knowledge_base`), and the server paths inside `mcp_client_test.py`, are relative, so they only work from there.
@@ -159,7 +157,7 @@ python3 code_snippets/logging_test.py
 - **A tool result is an object, not a string.** The text lives inside `result.content`, so the script has a small `result_to_text` helper.
 - **A server run by hand just waits.** It is waiting for a client. Press `Ctrl+C` to stop it, and expect to press it a few times, and to see a long error block. That is Python being interrupted while waiting, not a bug in the server.
 - **Never `print()` in a server that talks over stdio.** `stdout` carries the protocol replies, and `print` writes there. [MCP's own guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/build-server) says to keep it out entirely. Use a logger, which writes to `stderr`.
-- **`info` notes are hidden by default.** `logging_test.py` shows it: the `info` note is dropped and the `warning` note appears.
+- **`info` notes are hidden by default.** Python shows only warnings and above until logging is configured, so you will not see a server's `info` notes on screen. That is expected.
 - **Every run starts the server again**, which takes a moment. The knowledge base server takes longest, because it loads the vector store.
 
 <br/>
