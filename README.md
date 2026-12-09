@@ -247,7 +247,7 @@ python3 code_snippets/chroma_simple.py
 
 ## 🔌 MCP servers (standalone)
 
-**MCP** (Model Context Protocol) is an open standard for how an AI application finds and uses tools that live in a **separate program**, called an MCP server. The same three tools the agent runs from `tools.py` are also available as MCP servers, built with [FastMCP](https://gofastmcp.com).
+**MCP** (Model Context Protocol) is an open standard for how an AI application finds and uses tools that live in a **separate program**, called an MCP server. The same four tools the agent runs from `tools.py` are also available as three MCP servers, built with [FastMCP](https://gofastmcp.com).
 
 | Server file | Tools | Notes |
 |---|---|---|
