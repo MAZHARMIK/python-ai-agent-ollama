@@ -32,12 +32,14 @@ A **local AI agent built from scratch in Python**. It talks to a model running o
 
 It remembers the conversation, **saves every chat to disk so you can resume it later**, follows a system prompt, streams its answers, and can use tools **in several steps**. It can also **answer from your own documents (RAG)**: it searches a small knowledge base, answers only from what it finds, cites the source, and says so when the documents do not contain the answer.
 
+The repo also has **standalone MCP servers** (built with FastMCP) that expose the same tools. The agent does not use them yet.
+
 > 🎬 Built as part of the **Advanced AI** series on [codestorywithMIK](https://www.youtube.com/@codestorywithMIK).
 
 > 📚 **New to AI?** Start with the [AI Fundamentals playlist](https://www.youtube.com/watch?v=fMHGSx8B9gs&list=PLUqOqHuQynYk) (tokens, embeddings, vector databases, RAG), then follow the [Advanced AI playlist](https://www.youtube.com/watch?v=f0HBW-47wwU&list=PLGSKQmIKK2zQ) where this project is built step by step.
 
 > [!NOTE]
-> 🌱 **Work in progress:** This project keeps evolving as the Advanced AI playlist moves ahead. RAG and saved chats are already inside the agent, and the videos also cover vector databases (Chroma). Next on the list: trimming and summarizing long chats, and more tools.
+> 🌱 **Work in progress:** This project keeps evolving as the Advanced AI playlist moves ahead. RAG and saved chats are already inside the agent, and the videos also cover vector databases (Chroma) and MCP servers. Next on the list: turning the agent into an MCP client, so it can use those servers, and more tools.
 
 <br clear="right"/>
 
@@ -81,7 +83,9 @@ It remembers the conversation, **saves every chat to disk so you can resume it l
 | ✂️ | **Chunking with metadata** | Each document is split at blank lines, one section per chunk, with the heading kept inside. Every chunk carries `source` and `chunk_id` |
 | 💾 | **Saved vector store** | Chunks are embedded once and saved to `vector_store.json`, so the next start loads instantly with no re-embedding |
 | 📎 | **Grounded answers with citations** | Company answers come only from the retrieved text, with a source like `(leave_policy.txt #3)` |
-| 🧪 | **Chroma example** | One standalone script in `Code Snippets/` shows a vector database with our own embeddings and persistence. Not wired into the agent |
+| 🧪 | **Chroma example** | One standalone script in `code_snippets/` shows a vector database with our own embeddings and persistence. Not wired into the agent |
+| 🔌 | **MCP servers** | Three standalone FastMCP servers in `mcp_servers/` expose the same tools (time and city, weather, knowledge base search), plus a small test client. Not wired into the agent yet |
+| 📦 | **Self-contained server** | The knowledge base MCP server has its own folder and its own copy of `rag.py`, so it does not depend on the agent's files |
 
 <br/>
 
@@ -122,6 +126,8 @@ This repeats up to `MAX_STEPS` times per question.
 </details>
 
 > ⚡ **Streaming:** each call to the model is made with `stream=True`. Text is printed as soon as it arrives, while any tool request is collected piece by piece and run only after the stream ends.
+
+> 🔌 **MCP:** the agent above still runs its tools from `tools.py`. The MCP servers (see below) are separate programs that offer the same tools. They are not part of this diagram yet.
 
 <br/>
 
@@ -223,7 +229,7 @@ The sample knowledge base is a **fake company, Zorvex Technologies**, so the mod
 
 The agent keeps its vectors in a simple JSON file, `vector_store.json`, so you can see exactly what is inside. A **vector database** does the same job with more features: saving to disk, fast approximate search, update and delete by ID, metadata filtering and scale.
 
-`Code Snippets/chroma_simple.py` is a small standalone example of [Chroma](https://www.trychroma.com/), a free vector database that runs on your laptop. It:
+`code_snippets/chroma_simple.py` is a small standalone example of [Chroma](https://www.trychroma.com/), a free vector database that runs on your laptop. It:
 
 - embeds four sample chunks with our own `nomic-embed-text` model,
 - stores them with `PersistentClient` (saved to the `chromadbStorage/` folder),
@@ -234,10 +240,69 @@ The agent keeps its vectors in a simple JSON file, `vector_store.json`, so you c
 
 ```bash
 pip install chromadb
-python3 "Code Snippets/chroma_simple.py"
+python3 code_snippets/chroma_simple.py
 ```
 
 > The agent itself **does not use Chroma yet**. Only `rag.py` would need to change, because the tool just calls `search()`. `chromadb` is not in `requirements.txt`, because the agent does not need it.
+
+## 🔌 MCP servers (standalone)
+
+**MCP** (Model Context Protocol) is an open standard for how an AI application finds and uses tools that live in a **separate program**, called an MCP server. The same three tools the agent runs from `tools.py` are also available as MCP servers, built with [FastMCP](https://gofastmcp.com).
+
+| Server file | Tools | Notes |
+|---|---|---|
+| `mcp_servers/utilityServer.py` | `get_current_time`, `get_user_city` | No inputs |
+| `mcp_servers/weatherServer.py` | `get_city_weather(city)` | Needs internet (`wttr.in`) |
+| `mcp_servers/knowledgeBase/knowledgeBaseServer.py` | `search_knowledge_base(query)` | Needs Ollama running and the vector store. Returns the top 2 chunks, each labelled with its source |
+
+> The agent itself **does not use these servers yet**. It still runs its tools from `tools.py`. Turning the agent into an MCP client is the next step in the series.
+
+### Try them with the test client
+
+```bash
+pip install fastmcp
+python3 code_snippets/mcp_client_test.py
+```
+
+`code_snippets/mcp_client_test.py` is a small client. It connects to one server, lists its tools, and calls each one. **You never start a server yourself**: the client starts it as a helper program (a subprocess) and talks to it over stdio.
+
+Open the file and set two lines at the top:
+
+| To test | `SERVER_FILE` | `SAMPLE_INPUTS` |
+|---|---|---|
+| Utility server | `"mcp_servers/utilityServer.py"` | `{}` |
+| Weather server | `"mcp_servers/weatherServer.py"` | `{"get_city_weather": {"city": "Delhi"}}` |
+| Knowledge base server | `"mcp_servers/knowledgeBase/knowledgeBaseServer.py"` | `{"search_knowledge_base": {"query": "How many weeks of maternity leave do I get?"}}` |
+
+`SAMPLE_INPUTS` holds the inputs for tools that need them. A tool that is not listed is called with no inputs.
+
+### Rules for servers that talk over stdio
+
+A server started over stdio talks to its client through three pipes:
+
+| Pipe | What travels | Safe to `print` to? |
+|---|---|---|
+| `stdin` | The client's requests | n/a |
+| `stdout` | The server's replies, in the JSON-RPC message format | **No.** This pipe is for protocol messages only |
+| `stderr` | Logs and notes for a human | **Yes** |
+
+[MCP's own guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/build-server) says to never write to stdout in a stdio server, and to keep `print()` out of it entirely. So the servers here use Python's `logging` instead:
+
+```python
+import logging
+
+logger = logging.getLogger(__name__)
+
+logger.info("Searching the knowledge base")   # goes to stderr, not stdout
+```
+
+Python hides `info` notes unless logging is configured, so you will not see these notes on screen by default. That is expected.
+
+### A self-contained knowledge base server
+
+`mcp_servers/knowledgeBase/` has **its own copy of `rag.py`** next to the server file. A server should not depend on the agent's folders, and Python looks for imports first in the folder of the script it started, so `from rag import search` works with no extra setup.
+
+> The copy reads the same `.env` and the same `knowledge_base/vector_store.json` as the agent. Run everything **from the project root**, because those paths are relative.
 
 ## 🛠️ Available tools
 
@@ -247,6 +312,8 @@ python3 "Code Snippets/chroma_simple.py"
 | `get_city_weather(city)` | One-line weather from the free `wttr.in` service |
 | `get_user_city` | Returns the user's city (hard-coded to `Bangalore` as a demo value) |
 | `search_knowledge_base(query)` | Searches the company documents and returns the top 3 matching chunks, each labelled with its source |
+
+> These are the tools the **agent** runs from `tools.py`. The same tools are also offered by the MCP servers above.
 
 <br/>
 
@@ -286,6 +353,8 @@ Type `exit`, `quit`, `bye` or `goodbye` to stop. Chat commands: `/new`, `/chats`
 
 > 📂 Always run the agent **from the project root**, because paths in `.env` are relative.
 
+> 🔌 **Optional:** the MCP servers need one more package, `pip install fastmcp`. It is not in `requirements.txt`, because the agent does not use it yet.
+
 <br/>
 
 ## ⚙️ Configuration
@@ -304,6 +373,8 @@ Settings live in `.env` (see `.env.example`):
 | `CHAT_FOLDER` | Folder where saved chats go, one JSON file per chat. Set it to `chat_history` |
 
 > 💡 Rules for `.env`: `NAME=value`, no spaces around `=`, no quotes. Restart the program after editing it.
+
+> 🔌 The MCP knowledge base server reads the same `.env`, so it uses the same `BASE_URL`, `API_KEY`, `EMBED_MODEL`, `KB_FOLDER` and `VECTOR_STORE_FILE`.
 
 <br/>
 
@@ -328,13 +399,19 @@ python-ai-agent-ollama/
 ├── tools.py                  tool functions, TOOLS schema, run_tool()
 ├── rag.py                    chunking, embeddings, vector store and search()
 ├── memory.py                 save_chat(), load_chat(), list_chats() for saved chats
+├── mcp_servers/              standalone MCP servers built with FastMCP (not used by the agent yet)
+│   ├── utilityServer.py      get_current_time, get_user_city
+│   ├── weatherServer.py      get_city_weather
+│   └── knowledgeBase/
+│       ├── knowledgeBaseServer.py   search_knowledge_base
+│       └── rag.py                   the server's own copy of rag.py (self-contained)
 ├── knowledge_base/
 │   ├── *.txt                 the 7 sample documents (Zorvex Technologies)
 │   └── vector_store.json     generated on the first run (not committed)
 ├── chat_history/             one JSON file per saved chat (generated, not committed)
 ├── Utilities/
 │   └── utilities.py          grey debug log() helper
-├── Code Snippets/            scratch experiments from the videos, including a Chroma example (not imported by the agent)
+├── code_snippets/            scratch experiments from the videos, including a Chroma example and the MCP test client (not imported by the agent)
 ├── .env.example              settings template
 ├── requirements.txt          dependencies
 └── LICENSE                   MIT
@@ -361,6 +438,12 @@ python-ai-agent-ollama/
 - Embeddings are weaker on exact strings such as IDs and error codes. Real systems often add keyword search too (hybrid search).
 - Search compares the question with every chunk (brute force). Fine for a small knowledge base, too slow for millions. Vector databases (see the Chroma example) solve that, but the agent does not use one yet.
 - Splitting by blank-line sections works because the sample documents are written in sections. Other documents may need other chunking strategies.
+- **The agent does not use the MCP servers yet.** Today they are tested only with `code_snippets/mcp_client_test.py`.
+- An MCP server is a program that runs on your computer with your permissions. The servers here are harmless and read-only, but only run MCP servers you trust.
+- **Two copies of `rag.py`** exist (one for the agent, one inside the MCP knowledge base server). Change one and not the other, and they behave differently. Both read the same vector store file.
+- The MCP knowledge base server needs Ollama running. If the vector store file is missing, it rebuilds it at start-up, which is slow.
+- MCP servers use `logging`, and Python hides `info` notes by default, so you will not see their log notes unless you configure logging.
+- FastMCP changes between versions. The MCP examples were tested with `fastmcp` 4.2.6, so check the docs for your version.
 
 <br/>
 
