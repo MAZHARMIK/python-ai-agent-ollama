@@ -32,12 +32,14 @@ A **local AI agent built from scratch in Python**. It talks to a model running o
 
 It remembers the conversation, **saves every chat to disk so you can resume it later**, follows a system prompt, streams its answers, and can use tools **in several steps**. Its tools come from **two places**: some are plain Python functions in `tools.py`, and some come from an **MCP server**, a separate program the agent starts and talks to. It can also **answer from your own documents (RAG)**: it searches a small knowledge base, answers only from what it finds, cites the source, and says so when the documents do not contain the answer.
 
+It also has **long-term memory**: lasting facts about you, like your name or how you like answers, are saved in a small **SQLite** database. So even a brand-new chat, after a restart, still knows them.
+
 > 🎬 Built as part of the **Advanced AI** series on [codestorywithMIK](https://www.youtube.com/@codestorywithMIK).
 
 > 📚 **New to AI?** Start with the [AI Fundamentals playlist](https://www.youtube.com/watch?v=fMHGSx8B9gs&list=PLUqOqHuQynYk) (tokens, embeddings, vector databases, RAG), then follow the [Advanced AI playlist](https://www.youtube.com/watch?v=f0HBW-47wwU&list=PLGSKQmIKK2zQ) where this project is built step by step.
 
 > [!NOTE]
-> 🌱 **Work in progress:** This project keeps evolving as the Advanced AI playlist moves ahead. RAG, saved chats and an MCP client are already inside the agent, and the videos also cover vector databases (Chroma) and building MCP servers. More features will be added as the playlist continues.
+> 🌱 **Work in progress:** This project keeps evolving as the Advanced AI playlist moves ahead. RAG, saved chats, long-term memory and an MCP client are already inside the agent, and the videos also cover vector databases (Chroma) and building MCP servers. More features will be added as the playlist continues.
 
 <br clear="right"/>
 
@@ -54,6 +56,8 @@ It remembers the conversation, **saves every chat to disk so you can resume it l
 
 <!-- MCP SCREENSHOT: drag a screenshot of a question that shows both 🔌 (MCP) and 🔧 (local) debug lines here -->
 
+<!-- LONG-TERM MEMORY SCREENSHOT: drag a screenshot of /memory, and of "What is my name?" answered after a restart, here -->
+
 <div align="center"><sub>The grey lines are the debug trace: you can watch the agent think. 🔌 marks a tool that ran through MCP, and 🔧 marks a local tool.</sub></div>
 
 
@@ -66,9 +70,12 @@ It remembers the conversation, **saves every chat to disk so you can resume it l
 | 🧠 | **Conversation memory** | The full history is sent on every call, because the model itself has no memory |
 | 💬 | **Saved chats** | Every chat is saved as its own JSON file in `chat_history/`, after every completed turn. Close the agent, come back later, and continue |
 | ▶️ | **Continue or start fresh** | At start the agent asks "Continue your last chat?". Fresh is the default, and resuming is a choice |
-| ⌨️ | **Chat commands** | `/new` starts a fresh chat, `/chats` lists saved chats, `/resume` picks one. These are handled by our code, so the model never sees them |
+| ⌨️ | **Chat commands** | `/new` starts a fresh chat, `/chats` lists saved chats, `/resume` picks one, `/memory` lists the saved facts. These are handled by our code, so the model never sees them |
 | 🧷 | **Safe writes** | A chat is written to a temporary file first and then swapped in with `os.replace`, so a crash while writing cannot destroy the saved chat |
-| 🚫 | **System prompt is never saved** | It is built from code on every start, so editing the prompt applies to old chats too |
+| 🚫 | **System prompt is never saved** | It is built from code on every start (with your saved facts added), so editing the prompt applies to old chats too |
+| 🗃️ | **Long-term memory** | Lasting facts about you are saved in a SQLite database, `long_term_memory.db`, and survive restarts and brand-new chats |
+| 🤔 | **The model decides what to remember** | One tool, `remember_fact`, is described to the model. It decides when something is worth saving. We wrote no rules for names or preferences |
+| 📋 | **Facts loaded at start** | When the agent starts, the newest 20 saved facts are added to the system message |
 | 🎭 | **System prompt** | Sets the agent's behavior and style |
 | 🔧 | **Tool calling** | Tools are described with JSON schema and run by our own code |
 | 🔗 | **Chained tool calls** | A loop with a step limit (`MAX_STEPS = 5`) so it can never run forever |
@@ -108,8 +115,12 @@ flowchart LR
     RT -->|MCP tool| MC[mcp_client.py]
     R --> T2[get_city_weather]
     R --> T4[search_knowledge_base]
+    R --> T5[remember_fact]
     T4 --> K[rag.py]
     K --> V[vector_store.json]
+    T5 --> LTM[long_term_memory.py]
+    LTM --> DB[(long_term_memory.db)]
+    DB -.->|facts at start| M
     MC -->|stdio| S[utilityServer.py MCP server]
     S --> T1[get_current_time]
     S --> T3[get_user_city]
@@ -117,6 +128,7 @@ flowchart LR
     T2 -->|result as text| M
     T3 -->|result as text| M
     T4 -->|top 2 chunks| M
+    T5 -->|Saved as text| M
     L -->|final answer| A([Assistant])
 ```
 
@@ -150,6 +162,7 @@ The agent is a **hybrid**. Tools you own can stay local, and tools that live els
 | `get_user_city` | On the **MCP utility server** | 🔌 `... [via MCP]` |
 | `get_city_weather` | **Locally**, from `tools.py` | 🔧 |
 | `search_knowledge_base` | **Locally**, from `tools.py` | 🔧 |
+| `remember_fact` | **Locally**, from `tools.py` | 🔧 |
 
 A question like *"What is the weather in my city?"* uses both: `get_user_city` through MCP, then `get_city_weather` locally.
 
@@ -248,7 +261,7 @@ Python hides `info` notes unless logging is configured, so you will not see thes
 
 <br/>
 
-## 💬 Saved chats (persistent memory)
+## 💬 Saved chats (short-term memory)
 
 Memory is just the `messages` list. So **saving memory means saving that list** to a file, and loading memory means reading it back. `memory.py` does exactly that, with one JSON file per chat.
 
@@ -287,7 +300,80 @@ Commands are not case sensitive, and they are handled by our code, so the model 
 - **Safe write.** `memory.py` writes to a `.tmp` file first, then replaces the real file in one step.
 - **The title** is the first message of the chat, cut to 40 characters.
 
-This is **short-term memory**: one conversation at a time. Remembering facts across all chats would be a separate feature.
+This is **short-term memory**: one conversation at a time. Facts that last across chats live in **long-term memory**, in the next section.
+
+<br/>
+
+## 🗃️ Long-term memory (facts in SQLite)
+
+A saved chat is like a **diary**: it only helps if you reopen that exact chat. A brand-new chat still starts empty. Long-term memory is different: a few **lasting facts about you** that the agent reads **every time it starts**, like notes on the fridge.
+
+| Kind | What it holds | Where it lives |
+|---|---|---|
+| **Short-term** | One whole conversation | JSON files in `chat_history/` |
+| **Long-term** | Small facts about you: your name, your preferences | A SQLite file, `long_term_memory.db` |
+
+**What is SQLite?** A small database that lives in **one file**. It comes with Python (`import sqlite3`), so there is **nothing extra to install**. You talk to it in SQL: a table has columns and rows, like a spreadsheet.
+
+### How it works
+
+1. You tell the agent something lasting: *"My name is Mazhar."*
+2. The model decides it is worth remembering, and calls the tool **`remember_fact`**.
+3. The tool saves the fact as a row in the SQLite table.
+4. The next time the agent **starts**, it reads the facts and adds the newest 20 to its **system message**.
+
+The model **decides** what to save. We wrote no rules for names or preferences: the tool's description says what to save and what not to (questions and one-time requests).
+
+### The pieces
+
+| Where | What |
+|---|---|
+| `long_term_memory.py` | `run_sql()` (one helper: connect, run, save, close), `init_db()`, `add_fact()`, `list_facts()` |
+| `tools.py` | The `remember_fact(fact)` tool, in the usual three places: function, `TOOLS` entry, function map |
+| `simple_ai_assistant.py` | Two sentences in the system prompt, a block that loads the facts at start, and the `/memory` command |
+
+The table is tiny:
+
+```sql
+CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY, fact TEXT UNIQUE)
+```
+
+- `id INTEGER PRIMARY KEY`: SQLite numbers the rows by itself (1, 2, 3).
+- `fact TEXT UNIQUE` with `INSERT OR IGNORE`: the same text is never saved twice.
+- Values go in through `?` **placeholders**, never through f-strings, so a value can never be run as SQL (this protects against SQL injection).
+
+### An example
+
+```text
+👦 MIK: My name is Mazhar
+  🔧 remember_fact({'fact': "User's name is Mazhar."})
+     ↳ Saved: User's name is Mazhar.
+
+👦 MIK: I prefer short answers.
+  🔧 remember_fact({'fact': 'User prefers short answers.'})
+     ↳ Saved: User prefers short answers.
+
+👦 MIK: /memory
+1. User's name is Mazhar.
+2. User prefers short answers.
+```
+
+Now close the agent, start it again, and answer **n** to "Continue your last chat?". This is a brand-new chat:
+
+```text
+👦 MIK: What is my name ?
+🤖 Assistant: Mazhar.
+```
+
+It did not come from an old chat. It came from the database.
+
+### Good to know
+
+- **Facts are read once, when the agent starts.** A new fact shows up in a **new chat** only after a restart. `/new` inside the same run does not reload them.
+- **Only the newest 20 facts** go into the system message, so the prompt cannot grow without limit.
+- **`long_term_memory.db` is created on the first start**, in the folder you run from, and is git-ignored. Run the agent from the project root.
+- **To clear everything**, delete the `long_term_memory.db` file. There is no command to remove a single fact.
+- **Tell one fact per message.** In a small test, a message with two facts took much longer (see the limitations).
 
 <br/>
 
@@ -340,6 +426,7 @@ The sample knowledge base is a **fake company, Zorvex Technologies**, so the mod
 - `What are the core working hours at Zorvex, and what time is it now?`
 - `What was the root cause of INC-4021?`
 - `What is the weather in my city?` (uses an MCP tool and a local tool)
+- `My name is Mazhar`, then `/memory`, then restart and ask `What is my name?` (long-term memory)
 - `What is the company's policy on pet insurance?` (not in any document)
 - `What is Python?` (general question, no search)
 
@@ -371,6 +458,7 @@ python3 code_snippets/chroma_simple.py
 | `get_user_city` | Returns the user's city (hard-coded to `Bangalore` as a demo value) | MCP utility server |
 | `get_city_weather(city)` | One-line weather from the free `wttr.in` service | Local (`tools.py`) |
 | `search_knowledge_base(query)` | Searches the company documents and returns the top 2 matching chunks, each labelled with its source | Local (`tools.py`) |
+| `remember_fact(fact)` | Saves one lasting fact about the user in the SQLite database. The model decides when to call it | Local (`tools.py`) |
 
 <br/>
 
@@ -402,141 +490,12 @@ cp .env.example .env        # Windows: copy .env.example .env
 python simple_ai_assistant.py
 ```
 
-Type `exit`, `quit`, `bye` or `goodbye` to stop. Chat commands: `/new`, `/chats`, `/resume`.
+Type `exit`, `quit`, `bye` or `goodbye` to stop. Chat commands: `/new`, `/chats`, `/resume`, `/memory`.
 
 > ⏳ **First start:** the agent builds the vector store once (it embeds every chunk), so expect a short pause before the first prompt. Later starts load `vector_store.json` instantly.
 
 > 🔌 **Every start:** the agent starts the MCP utility server for you, so you will see a `Starting MCP server` line, and the start takes about a second longer. You never start a server yourself.
 
-> 💬 **Next starts:** if you have saved chats, the agent asks whether to continue the last one. Your chats are saved in `chat_history/`.
+> 🗃️ **First start:** the agent also creates `long_term_memory.db` in the folder you run from. SQLite comes with Python, so there is nothing extra to install.
 
-> 📂 Always run the agent **from the project root**, because paths in `.env` and the server path in `mcp_client.py` are relative to it.
-
-<br/>
-
-## ⚙️ Configuration
-
-Settings live in `.env` (see `.env.example`):
-
-| Name | Meaning |
-|---|---|
-| `BASE_URL` | OpenAI-compatible endpoint. For Ollama: `http://127.0.0.1:11434/v1` |
-| `API_KEY` | Required by the client, ignored by Ollama. Any dummy value works |
-| `MODEL` | Exact model name from `ollama list`. It must support tool calling |
-| `DEBUG` | Set to `True` (capital T) to show the grey debug trace |
-| `EMBED_MODEL` | The embedding model, for example `nomic-embed-text`. This is **not** the chat model |
-| `KB_FOLDER` | Folder with your `.txt` documents. Default: `knowledge_base` |
-| `VECTOR_STORE_FILE` | Where the embedded chunks are saved. Default: `knowledge_base/vector_store.json` |
-| `CHAT_FOLDER` | Folder where saved chats go, one JSON file per chat. Set it to `chat_history` |
-
-> 💡 Rules for `.env`: `NAME=value`, no spaces around `=`, no quotes. Restart the program after editing it.
-
-> 🔌 The MCP knowledge base server (the standalone example) reads the same `.env`, so it uses the same `BASE_URL`, `API_KEY`, `EMBED_MODEL`, `KB_FOLDER` and `VECTOR_STORE_FILE`.
-
-<br/>
-
-## ➕ Add your own tool
-
-There are two ways. Pick one.
-
-**A. A local tool: three changes in `tools.py`**, and the chat loop stays untouched:
-
-1. ✍️ Write the Python function.
-2. 📋 Add its description to the `TOOLS` list (name, description, parameters, `required`).
-3. 🗺️ Register it in `FUNCTION_NAME_TO_FUNCTION_MAP`.
-
-**B. An MCP tool: add a function to the server.** Open `mcp_servers/utilityServer.py` and add a function with the `@mcp.tool()` decorator, a **docstring** (it becomes the tool's description) and **type hints** (they become the input schema). The agent discovers it the next time it starts, so `tools.py` does not change.
-
-> The `description` matters: the model reads it to decide when to use the tool.  
-> Also check the system prompt in `simple_ai_assistant.py`, so it does not tell the model to avoid your new tool.
-
-<br/>
-
-## 📁 Project structure
-
-```text
-python-ai-agent-ollama/
-├── simple_ai_assistant.py    chat loop, streaming, the agent loop, the tool router and the /new /chats /resume commands
-├── tools.py                  local tools (weather, knowledge base), TOOLS schema, run_tool()
-├── mcp_client.py             starts the MCP utility server, discovers and runs its tools, stops it
-├── rag.py                    chunking, embeddings, vector store and search()
-├── memory.py                 save_chat(), load_chat(), list_chats() for saved chats
-├── mcp_servers/              MCP servers built with FastMCP
-│   ├── utilityServer.py      get_current_time, get_user_city (used by the agent)
-│   ├── weatherServer.py      get_city_weather (standalone example)
-│   └── knowledgeBase/
-│       ├── knowledgeBaseServer.py   search_knowledge_base (standalone example)
-│       └── rag.py                   the server's own copy of rag.py (self-contained)
-├── knowledge_base/
-│   ├── *.txt                 the 7 sample documents (Zorvex Technologies)
-│   └── vector_store.json     generated on the first run (not committed)
-├── chat_history/             one JSON file per saved chat (generated, not committed)
-├── Utilities/
-│   └── utilities.py          grey debug log() helper
-├── code_snippets/            scratch experiments from the videos, including a Chroma example and the MCP test client (not imported by the agent)
-├── .env.example              settings template
-├── requirements.txt          dependencies
-└── LICENSE                   MIT
-```
-
-<br/>
-
-## ⚠️ Honest limitations
-
-- Saved chats keep growing and the history is not trimmed. Resuming a very long chat can exceed the model's context window, and nothing warns you yet.
-- Chats are saved as **plain text** on disk, including tool results and retrieved document chunks. `chat_history/` is git-ignored, but nothing is encrypted. Chat titles are your first message, so they can contain private text.
-- A saved chat can hold **old tool results**. If a document changes later, the old answer in that chat still quotes the old text.
-- This is short-term memory only: one conversation at a time. The agent does not carry facts from one chat to another.
-- A damaged chat file can stop the agent at startup. If that happens, delete that file from `chat_history/`.
-- Two copies of the agent running at once can overwrite each other's chat file.
-- Small local models can pick the wrong tool or skip arguments. A larger model is more reliable. They can also reuse an old answer from the chat instead of calling a tool again, or add a citation where there is no document.
-- `get_user_city` is a hard-coded demo value. In a real app it would come from a profile or database.
-- The weather tool needs internet, and `wttr.in` is a free service that can be slow or down.
-- Tool output is not treated as untrusted, which is why the tools are read-only. Only put documents you trust in the knowledge base.
-- If you press `Ctrl+C` while the model is answering, any half-received tool request is dropped and only the partial text is kept in the history. Pressing `Ctrl+C` at the `MIK:` prompt ends the program, and your last completed turn is already saved.
-- The vector store can go stale. Editing a document or changing `EMBED_MODEL` does not rebuild it automatically. Delete `vector_store.json` to rebuild.
-- There is no score threshold. The search always returns the top 2 chunks, even when none is relevant. Saying “I could not find this” depends on the model following the system prompt, and a small model may ignore it.
-- Retrieval can return the wrong chunk, and the model may then answer confidently from it. Turn on `DEBUG=True` to check which chunks were retrieved.
-- Embeddings are weaker on exact strings such as IDs and error codes. Real systems often add keyword search too (hybrid search).
-- Search compares the question with every chunk (brute force). Fine for a small knowledge base, too slow for millions. Vector databases (see the Chroma example) solve that, but the agent does not use one.
-- Splitting by blank-line sections works because the sample documents are written in sections. Other documents may need other chunking strategies.
-
-**MCP**
-
-- The agent **starts a program** (the utility server) on your computer, with your permissions. The servers here are harmless and read-only, but only run MCP servers you trust.
-- The agent starts about a second slower, because the server starts at launch.
-- There is **no fallback** in the code: if the MCP server cannot start, `mcp_client.start()` raises an error and the agent does not start.
-- A server that crashes in the middle of a chat is not handled specially. The tool call fails, and the model gets an error message as text.
-- On the author's Mac, `Ctrl+C` during an answer did not stop the MCP server, and a normal exit left no server running. Behaviour may differ on Windows and Linux. Pressing `Ctrl+C` **twice** while the agent is shutting down can print an error block.
-- **Two copies of `rag.py`** exist (one for the agent, one inside the standalone MCP knowledge base server). Change one and not the other, and they behave differently. Both read the same vector store file.
-- The standalone MCP knowledge base server needs Ollama running. If the vector store file is missing, it rebuilds it at start-up, which is slow.
-- MCP servers use `logging`, and Python hides `info` notes by default, so you will not see their log notes unless you configure logging.
-- FastMCP changes between versions. The MCP code was tested with `fastmcp` 4.2.6 on Python 3.14, so check the docs for your version.
-
-<br/>
-
-<div align="center">
-
-### 🙌 If this helped you, a ⭐ goes a long way. Thank you!
-
-[![YouTube](https://img.shields.io/badge/YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@codestorywithMIK)
-[![WhatsApp](https://img.shields.io/badge/WhatsApp_Channel-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](https://whatsapp.com/channel/0029Va6kVSjICVfiVdsHgi1A)
-[![Instagram](https://img.shields.io/badge/Instagram-E4405F?style=for-the-badge&logo=instagram&logoColor=white)](https://www.instagram.com/codestorywithmik/)
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/mazhar-imam-khan-95a34ab3/)
-
-<sub>Licensed under <a href="LICENSE">MIT</a></sub>
-
----
-
-## ☕ Support codestorywithMIK (No Pressure)
-
-Education here is **100% free and always will be.** 💙
-If the content helped you and you'd like to support the channel with a coffee:
-
-**UPI:** `imammazhar4@ybl`
-
----
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ec4899,100:6366f1&height=120&section=footer" width="100%"/>
-
-</div>
+> 💬 **Next starts:** if you have saved chats, the agent asks whether to continue the last one. Your chats are saved in
